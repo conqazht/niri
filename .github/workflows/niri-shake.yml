@@ -55,21 +55,22 @@ jobs:
         if: steps.sync.outputs.build == 'true'
         env:
           REPO_SIGNING_KEY: ${{ secrets.NIRI_REPO_SIGNING_KEY }}
+          REPO_SIGNING_PASSPHRASE: ${{ secrets.NIRI_REPO_SIGNING_PASSPHRASE }}
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$REPO_SIGNING_KEY" || { echo 'Missing NIRI_REPO_SIGNING_KEY secret' >&2; exit 1; }
+          test -n "$REPO_SIGNING_KEY" && test -n "$REPO_SIGNING_PASSPHRASE" || { echo 'Missing repository signing secrets' >&2; exit 1; }
           export GNUPGHOME="$RUNNER_TEMP/niri-gnupg"
           install -d -m 700 "$GNUPGHOME"
           printf '%s\n' "$REPO_SIGNING_KEY" | gpg --batch --import
           unset REPO_SIGNING_KEY
           install -d "$RUNNER_TEMP/niri-repo/x86_64"
           cp "$RUNNER_TEMP/niri-package/"niri-git-*.pkg.tar.zst "$RUNNER_TEMP/niri-repo/x86_64/"
-          gpg --batch --yes --detach-sign "$RUNNER_TEMP/niri-repo/x86_64/"*.pkg.tar.zst
+          printf '%s\n' "$REPO_SIGNING_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --detach-sign "$RUNNER_TEMP/niri-repo/x86_64/"*.pkg.tar.zst
           gpg --armor --export > "$RUNNER_TEMP/niri-repo/niri-shake-public.asc"
           git rev-parse HEAD > "$RUNNER_TEMP/niri-repo/source-commit"
           docker run --rm -v "$RUNNER_TEMP/niri-repo/x86_64:/repo" cachyos/cachyos:latest bash -c 'cd /repo && repo-add niri-shake.db.tar.gz ./*.pkg.tar.zst && cp --remove-destination -L niri-shake.db.tar.gz niri-shake.db && cp --remove-destination -L niri-shake.files.tar.gz niri-shake.files'
-          gpg --batch --yes --detach-sign "$RUNNER_TEMP/niri-repo/x86_64/niri-shake.db"
+          printf '%s\n' "$REPO_SIGNING_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 0 --detach-sign "$RUNNER_TEMP/niri-repo/x86_64/niri-shake.db"
       - name: Publish repository branch
         if: steps.sync.outputs.build == 'true'
         shell: bash
