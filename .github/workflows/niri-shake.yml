@@ -25,17 +25,31 @@ jobs:
           fetch-depth: 0
       - name: Merge upstream
         id: sync
+        env:
+          SYNC_SSH_KEY: ${{ secrets.NIRI_SYNC_SSH_KEY }}
         shell: bash
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git fetch --tags https://github.com/niri-wm/niri.git main
+          before=$(git rev-parse HEAD)
           git merge --no-edit FETCH_HEAD
-          git push origin HEAD:main
           current=$(git rev-parse HEAD)
+          if [[ "$current" != "$before" ]]; then
+            test -n "$SYNC_SSH_KEY" || { echo 'Missing NIRI_SYNC_SSH_KEY secret' >&2; exit 1; }
+            umask 077
+            key="$RUNNER_TEMP/niri-sync-key"
+            known_hosts="$RUNNER_TEMP/niri-known-hosts"
+            trap 'rm -f "$key" "$known_hosts"' EXIT
+            printf '%s\n' "$SYNC_SSH_KEY" > "$key"
+            unset SYNC_SSH_KEY
+            curl -fsSL --retry 3 https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$known_hosts"
+            test -s "$known_hosts"
+            GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$known_hosts" git push "git@github.com:${GITHUB_REPOSITORY}.git" HEAD:main
+          fi
           published=$(curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/niri-shake-repo/source-commit" || true)
-          if [[ "$GITHUB_EVENT_NAME" == schedule && "$current" == "$published" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && "$current" == "$published" ]]; then
             echo 'build=false' >> "$GITHUB_OUTPUT"
           else
             echo 'build=true' >> "$GITHUB_OUTPUT"

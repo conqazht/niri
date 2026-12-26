@@ -13,9 +13,11 @@ reserved for this workflow. It retains two previous packages to allow for CDN
 caching. GitHub Actions schedule timings can be delayed.
 
 Configure the repository secrets `NIRI_REPO_SIGNING_KEY` (ASCII-armored,
-encrypted signing private key) and `NIRI_REPO_SIGNING_PASSPHRASE`. Back up the
-key and passphrase securely. The signing key must be trusted in the pacman
-keyring before enabling the repository.
+encrypted signing private key), `NIRI_REPO_SIGNING_PASSPHRASE`, and
+`NIRI_SYNC_SSH_KEY` (a write-enabled deploy key for this fork). The deploy key
+is needed when upstream changes workflow files. Back up the signing key and
+passphrase securely. The signing key must be trusted in the pacman keyring
+before enabling the repository.
 
 For this fork, put the following section before all other repositories in
 `/etc/pacman.conf`, after trusting the signing key:
