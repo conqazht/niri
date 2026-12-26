@@ -62,7 +62,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/niri-package"
           git archive --format=tar --prefix=niri/ HEAD > "$RUNNER_TEMP/niri-package/niri.tar"
           cp .github/niri-shake/{PKGBUILD,build-container.sh} "$RUNNER_TEMP/niri-package/"
-          version=$(git describe --first-parent --long --tags --match 'v[0-9]*' --abbrev=7 | sed 's/\([^-]*-g\)/r\1/;s/-/./g;s/^v//')
+          version=$(git describe --long --tags --match 'v[0-9]*' --abbrev=7 FETCH_HEAD | sed 's/\([^-]*-g\)/r\1/;s/-/./g;s/^v//')
           docker run --rm -v "$RUNNER_TEMP/niri-package:/work" -e "NIRI_PACKAGE_VERSION=$version" -e "NIRI_PACKAGE_RELEASE=${GITHUB_RUN_NUMBER}" -e "NIRI_BUILD_COMMIT=$(git rev-parse --short HEAD)" cachyos/cachyos:latest bash /work/build-container.sh
           cp "$RUNNER_TEMP"/niri-package/niri-git-*.pkg.tar.zst "$RUNNER_TEMP/niri-shake.pkg.tar.zst"
       - name: Prepare signed repository
