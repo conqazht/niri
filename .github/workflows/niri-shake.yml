@@ -1,0 +1,96 @@
+name: Niri shake pacman repository
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: niri-shake-repository
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Merge upstream
+        id: sync
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --tags https://github.com/niri-wm/niri.git main
+          git merge --no-edit FETCH_HEAD
+          git push origin HEAD:main
+          current=$(git rev-parse HEAD)
+          published=$(curl -fsSL "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/niri-shake-repo/source-commit" || true)
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$current" == "$published" ]]; then
+            echo 'build=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build CachyOS package
+        if: steps.sync.outputs.build == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/niri-package"
+          git archive --format=tar --prefix=niri/ HEAD > "$RUNNER_TEMP/niri-package/niri.tar"
+          cp .github/niri-shake/{PKGBUILD,build-container.sh} "$RUNNER_TEMP/niri-package/"
+          version=$(git describe --first-parent --long --tags --match 'v[0-9]*' --abbrev=7 | sed 's/\([^-]*-g\)/r\1/;s/-/./g;s/^v//')
+          docker run --rm -v "$RUNNER_TEMP/niri-package:/work" -e "NIRI_PACKAGE_VERSION=$version" -e "NIRI_PACKAGE_RELEASE=${GITHUB_RUN_NUMBER}" -e "NIRI_BUILD_COMMIT=$(git rev-parse --short HEAD)" cachyos/cachyos:latest bash /work/build-container.sh
+          cp "$RUNNER_TEMP"/niri-package/niri-git-*.pkg.tar.zst "$RUNNER_TEMP/niri-shake.pkg.tar.zst"
+      - name: Prepare signed repository
+        if: steps.sync.outputs.build == 'true'
+        env:
+          REPO_SIGNING_KEY: ${{ secrets.NIRI_REPO_SIGNING_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$REPO_SIGNING_KEY" || { echo 'Missing NIRI_REPO_SIGNING_KEY secret' >&2; exit 1; }
+          export GNUPGHOME="$RUNNER_TEMP/niri-gnupg"
+          install -d -m 700 "$GNUPGHOME"
+          printf '%s\n' "$REPO_SIGNING_KEY" | gpg --batch --import
+          unset REPO_SIGNING_KEY
+          install -d "$RUNNER_TEMP/niri-repo/x86_64"
+          cp "$RUNNER_TEMP/niri-package/"niri-git-*.pkg.tar.zst "$RUNNER_TEMP/niri-repo/x86_64/"
+          gpg --batch --yes --detach-sign "$RUNNER_TEMP/niri-repo/x86_64/"*.pkg.tar.zst
+          gpg --armor --export > "$RUNNER_TEMP/niri-repo/niri-shake-public.asc"
+          git rev-parse HEAD > "$RUNNER_TEMP/niri-repo/source-commit"
+          docker run --rm -v "$RUNNER_TEMP/niri-repo/x86_64:/repo" cachyos/cachyos:latest bash -c 'cd /repo && repo-add niri-shake.db.tar.gz ./*.pkg.tar.zst && cp --remove-destination -L niri-shake.db.tar.gz niri-shake.db && cp --remove-destination -L niri-shake.files.tar.gz niri-shake.files'
+          gpg --batch --yes --detach-sign "$RUNNER_TEMP/niri-repo/x86_64/niri-shake.db"
+      - name: Publish repository branch
+        if: steps.sync.outputs.build == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          auth=$(git config --local --get http.https://github.com/.extraheader)
+          cd "$RUNNER_TEMP/niri-repo"
+          git init -b niri-shake-repo
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          old=''
+          if git -c "http.https://github.com/.extraheader=$auth" fetch origin niri-shake-repo; then
+            old=$(git rev-parse FETCH_HEAD)
+            # Retain the two previous packages for clients with cached databases.
+            mapfile -t previous < <(git ls-tree -r --name-only FETCH_HEAD -- x86_64 | grep -E '^x86_64/niri-git-.*\.pkg\.tar\.zst$' | sort -V | tail -n 2 || true)
+            for file in "${previous[@]}"; do
+              if [[ ! -e "$file" ]]; then git show "FETCH_HEAD:$file" > "$file"; fi
+              if git cat-file -e "FETCH_HEAD:$file.sig"; then git show "FETCH_HEAD:$file.sig" > "$file.sig"; fi
+            done
+          fi
+          git add -A
+          git commit -m "Publish niri package $GITHUB_RUN_NUMBER"
+          git -c "http.https://github.com/.extraheader=$auth" push "--force-with-lease=refs/heads/niri-shake-repo:$old" origin HEAD:niri-shake-repo
